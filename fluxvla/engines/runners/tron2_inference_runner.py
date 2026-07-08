@@ -328,3 +328,80 @@ class Tron2InferenceRunner(BaseInferenceRunner):
         super().cleanup()
 
         overwatch.info('Tron2InferenceRunner cleanup completed')
+
+
+@RUNNERS.register_module()
+class Tron2NoHeadInferenceRunner(Tron2InferenceRunner):
+    """Tron2 runner for 16D LeRobot exports without head control.
+
+    The corresponding LeRobot v2.1 schema stores:
+    [left_arm(7), left_gripper(1), right_arm(7), right_gripper(1)].
+    """
+
+    LEFT_GRIPPER_COL = 7
+    RIGHT_GRIPPER_COL = 15
+
+    def update_observation_window(self) -> Dict:
+        """Build observations in the 16D no-head LeRobot order."""
+        from collections import deque
+
+        if self.observation_window is None:
+            self.observation_window = deque(maxlen=2)
+            dummy_obs = {'qpos': None}
+            for camera_name in self.camera_names:
+                dummy_obs[camera_name] = None
+            self.observation_window.append(dummy_obs)
+
+        (img_top, img_left, img_right, arm_left, arm_right, _head,
+         robot_gripper) = self.get_ros_observation()
+
+        img_top = self._apply_jpeg_compression(img_top)
+        img_left = self._apply_jpeg_compression(img_left)
+        img_right = self._apply_jpeg_compression(img_right)
+
+        gripper_pos = robot_gripper.position
+        left_gripper = np.array(gripper_pos[0:1])
+        right_gripper = np.array(gripper_pos[1:2])
+        qpos = np.concatenate(
+            (np.array(arm_left.position), left_gripper,
+             np.array(arm_right.position), right_gripper),
+            axis=0,
+        )
+
+        observation = {
+            'qpos': qpos,
+            self.camera_names[0]: img_top,
+            self.camera_names[1]: img_left,
+            self.camera_names[2]: img_right,
+        }
+
+        self.observation_window.append(observation)
+        return self.observation_window[-1]
+
+    def _execute_actions(self, actions: np.ndarray, rate):
+        """Execute 16D no-head actions with left/right grippers at 7/15."""
+        if self.disable_puppet_arm:
+            return
+
+        ctx = self._action_ctx
+
+        if self.async_execution and self._prev_ctx is not None:
+            ctx.action_timestamp = ctx.inference_start
+            offset = (time.time() - ctx.action_timestamp) / self.dt
+            actions = resample_remaining(actions, offset)
+        else:
+            ctx.action_timestamp = time.time()
+            if self.execute_horizon is not None:
+                actions = actions[:self.execute_horizon]
+
+        self.ros_operator.execute_trajectory(
+            left_arm_trajectory=actions[:, :7],
+            right_arm_trajectory=actions[:, 8:15],
+            left_gripper_trajectory=actions[:, 7],
+            right_gripper_trajectory=actions[:, 15],
+            head_trajectory=None,
+            dt=self.dt,
+            async_exec=self.async_execution)
+
+        if self.async_execution and self.execute_horizon is not None:
+            time.sleep(self.execute_horizon * self.dt)

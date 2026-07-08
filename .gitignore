@@ -33,6 +33,8 @@
 # Ignore temporary files
 *.tmp
 *.log
+*.out
+*.err
 *.bak
 *.swp
 *.DS_Store
@@ -52,6 +54,13 @@ out/
 # Ignore work directories
 work_dirs/
 work_dirs
+logs/
+
+# Ignore local secrets and environment overrides
+.env
+*.env
+!*.env.example
+feishu.env
 
 # Ignore checkpoints folder contents but keep the folder
 checkpoints/*
